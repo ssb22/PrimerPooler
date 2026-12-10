@@ -170,8 +170,8 @@ static SeqName* fasta_genome(FILE *f,int ignoreVars) {
     fprintf(stderr,"%s\n",lastSequenceNameRead);
     SeqName *lastSeqNames = seqNames;
     seqNames = realloc(seqNames,(seqNo+1)*sizeof(SeqName));
+    if(!seqNames) free(lastSeqNames);
     if(!seqNames || allocateAnotherSeq(seqNo+1)==seqNo) {
-      free(lastSeqNames);
       fprintf(stderr,"Genome metadata: Out of memory!\n"); break;
     }
     wrapped_memcpy(seqNames[seqNo],lastSequenceNameRead,sizeof(SeqName));

@@ -55,7 +55,7 @@ PCC=$$(sh -c 'case "$$OSTYPE" in darwin*) [ "$(CC)" = cc ] && gcc --version 2>/d
 # default set if the compiler supports it (but NOT -march
 # because that would render the binary non-distributable),
 # but we allow a user CFLAGS to override all of this.
-UnixFlags=-Wall -O3
+UnixFlags=-Wall -Werror -O3
 # (some distros have a buggy -flto, so don't use that)
 MTuneFlag=$$(echo 'int main(){}' > _test.c; if $(PCC) -mtune=native _test.c -o /dev/null 2>/dev/null; then echo -mtune=native; fi; rm _test.c)
 CFLAGS ?= $(UnixFlags) $(MTuneFlag)
