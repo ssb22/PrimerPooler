@@ -20,6 +20,10 @@ limitations under the License.
 #include <stdint.h>
 #include <time.h>
 #include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <limits.h>
 #include "all-primers.h"
 #include "ansi.h"
 #include "debug.h"
@@ -251,14 +255,26 @@ static PrimerToFind* populatePF(AllPrimers ap,int *ampliconNoToFwd,int *amplicon
 }
 
 static char reportFilename[30]={0};
-static char* getReportFilename() {
-  /* Find a filename that hasn't yet been used.  TODO: proper locking semantics in case someone runs multiple instances in the same directory at the same time */
-  int i=1; while(1) {
-    snprintf(reportFilename,sizeof(reportFilename),"overlap-report-%d.txt",i++);
-    FILE *f=fopen(reportFilename,"r");
-    if(f) fclose(f); else break;
+static FILE* getReportFile() {
+  /* Find a filename that hasn't yet been used, and create it exclusively, so
+     that two instances running in the same directory at the same time cannot
+     both pick the same name and overwrite each other's report.
+     O_CREAT|O_EXCL is atomic, and works with MinGW's open() as well as POSIX;
+     (Versions up to 1.89 checked with fopen(...,"r") and then opened with "w",
+     which left a window for a second instance to do the same).
+     If the file can't be created for any other reason,
+     return NULL: callers print to stderr only. */
+  int i; for(i=1; i<INT_MAX; i++) {
+    snprintf(reportFilename,sizeof(reportFilename),"overlap-report-%d.txt",i);
+    int fd = open(reportFilename,O_WRONLY|O_CREAT|O_EXCL,0666);
+    if(fd >= 0) {
+      FILE *f = fdopen(fd,"w");
+      if(f) return f;
+      close(fd); break; /* shouldn't happen, but don't leak fd */
+    }
+    if(errno != EEXIST) break;
   }
-  return reportFilename;
+  return NULL;
 }
 static void fputs2(char *s,FILE *reportFile) {
   fputs(s,stderr);
@@ -287,11 +303,11 @@ static FILE* checkPF(int nPrimers) {
     if(!didFind[primerVariantsToFind[i].primerNo]) {
       if(!reported) {
         reported = 1;
-        reportFile = fopen(getReportFilename(),"w");
+        reportFile = getReportFile();
         fputs2("The following primers were not found in the genome:\n",reportFile);
         extern int variants_skipped; // genome.c
         if (variants_skipped) {
-          fprintf2(reportFile, "\n(Note: %d sequences NOT SCANNED because their names looked like variants.\n- or _ in sequence names means variant chromosomes in hg38, which we ignore.\nChange your genome's sequence names if that's a problem.)\n\n", variants_skipped); // TODO: option to scan variants anyway
+          fprintf2(reportFile, "\n(Note: %d sequences NOT SCANNED because their names looked like variants.\n- or _ in sequence names means variant chromosomes in hg38, which we ignore.\nIf that's a problem, use the --scan-variants option\nor answer No to the ignore variant chromosomes question.)\n\n", variants_skipped);
         }
         /* Previously reported number found more than once
            as well, but this turned out not to be useful
@@ -355,7 +371,7 @@ static inline void checkOverlaps(int ampNo,int nAmp,char *overlaps,int *inProgre
         overlaps[j*nAmp+ampNo] = 1;
       if(prnOver) fputs(", ",stderr); else {
         if(!*nOverlaps) {
-          if(!*reportFileP) *reportFileP = fopen(getReportFilename(),"w");
+          if(!*reportFileP) *reportFileP = getReportFile();
           fputs2("Overlapping amplicons:\n",*reportFileP);
         }
         /* print the "new" amplicon first */

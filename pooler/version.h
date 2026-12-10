@@ -14,5 +14,5 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-#define Program_Version "Primer Pooler v1.89"
-#define Program_Copyright "(c) 2016-25 Silas S. Brown.  For Wen."
+#define Program_Version "Primer Pooler v1.9"
+#define Program_Copyright "(c) 2016-26 Silas S. Brown.  For Wen."

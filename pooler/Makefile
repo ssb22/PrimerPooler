@@ -12,9 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-test: pooler
-	./pooler --dg=328 --print-bonds=-11 example.txt | grep "Bonding positions: 92 " >/dev/null
+test: pooler test-main test-race
 	@echo "Your pooler binary seems to be working."
+test-main:
+	./pooler --dg=328 --print-bonds=-11 example.txt | grep "Bonding positions: 92 " >/dev/null
+test-race: pooler
+	@sh test-race.sh ./pooler
 
 CODE=64-128.h 64-only.h 64.h all-primers.h amplicons.c ansi.h bit-basics.h bit-choice.h bit-common.c debug.h deltaG-degen.h deltaG.h genome.c genome.h load-common.c memcheck.c memcheck.h numbers.h openmp.h pool-split.c random.h title.c triangle.h user.c version.h # listed so 'make pooler' will update it if any of this changed
 
@@ -22,7 +25,6 @@ pooler: 128.h 32.h 32-64.h $(CODE)
 	$(PCC) $(CFLAGS) $(OpenMpFlag) *.c -o pooler -lm
 
 win-crosscompile: pooler.exe pooler64.exe
-.PHONY: win-crosscompile mingw publish
 pooler.exe: 128.h 32.h 32-64.h mingw
 	i686-w64-mingw32-gcc $(WinFlags) *.c -l comdlg32 -o pooler.exe -lm
 	chmod -x pooler.exe
@@ -68,9 +70,9 @@ OpenMpFlag=$$(echo 'int main(){}' > _test.c; if $(PCC) -fopenmp _test.c -o /dev/
 # Flags for cross-compiling to Windows:
 WinFlags=-Wall -Os -flto -static -fopenmp # TODO: comdlg32 etc doesn't have to be static, only OpenMP/pthread (but low-priority because comdlg32 itself is only 20k or so)
 
-.PHONY: clean test test-other
 clean:
 	rm -f 128.h 32.h 32-64.h *~
+.PHONY: clean test test-main test-race test-other win-crosscompile mingw publish
 
 # For the generated 128.h etc, we keep them read-only as
 # an extra reminder that they're auto-generated (as well
@@ -94,7 +96,7 @@ pooler.tgz: clean
 	! grep ^#define debug.h # error if any debug.h option is still enabled
 	rm -rf release
 	mkdir -p release/pooler
-	cp *.c *.h *.desktop Makefile example.txt release/pooler/
+	cp *.c *.h *.desktop *.txt *.sh Makefile release/pooler/
 	cd release && tar -cvf pooler.tar pooler && cd ..
 	gzip -9 release/pooler.tar
 	mv release/pooler.tar.gz pooler.tgz
@@ -141,15 +143,6 @@ update-manual:
 	(echo '## Primer Pooler';awk 'BEGIN{p=0} /^From http/{p=1} /^Compiling from source/{p=0} /^Usage$$/{p=1} /Typescript player/{p=0} //{if(p)print}' < $$(if grep PrimerPooler ../README.md 2>/dev/null >/dev/null; then echo ..; else echo ~/PrimerPooler; fi)/README.md|grep -v https://ssb22|$(GSED) -Ee "s/(‘)|(’)/'/g" -e 's/(“)|(”)/"/g' -e 's/ / /g' -e 's/—/---/g' -e 's/ or `pooler64`//' | grep -v '^    ' | grep -v '^IUPAC/IUBMB degenerate-base codes:' | grep -v 'designed to obtain an amplicon from position' | $(GSED) -e 's/,* such as:$$/./' -e 's/ Consider the following toy example:$$//' -e 's/^and you/You/' -e 's/^.this example does not represent real primers.. //' ) > pooler.1.md # (can't have the examples because ronn can't do preformatted)
 	if which ronn >/dev/null; then ronn -r --organization="Silas S. Brown" pooler.1.md; else vagrant up && vagrant ssh -c 'ronn -r --organization="Silas S. Brown" /vagrant/pooler.1.md' && vagrant halt && mv pooler.1 ~/PrimerPooler/pooler/; fi
 	@rm pooler.1.md
-
-# Mac OS 10.9's gcc lacks OpenMP (although 10.7's has it);
-# TODO: check for a Homebrew-installed gcc-6 & use that?
-# TODO: can someone test on an ARM Mac?  Rosetta 1 (PowerPC to IA32) performance was 60%-80% of native; don't yet know about Rosetta 2
-# Might at least be able to display a warning message?
-# #include <sys/sysctl.h>
-# #include <errno.h>
-# int ret = 0; size_t size = sizeof(ret); if (sysctlbyname("sysctl.proc_translated", &ret, &size, NULL, 0) != -1 && ret) puts("WARNING: Rosetta is in use, this might slow things down");
-# (but need to check to what extent it does JIT first)
 
 # -----------------------------------------------------
 
