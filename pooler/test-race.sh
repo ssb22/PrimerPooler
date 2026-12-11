@@ -24,6 +24,15 @@
 # reproduce large parts of existing sources, so I prefer to keep
 # LLM contributions small.  Test scripts like this can safely be a
 # little larger because they are constrained by the context code.
+# (Anika's original test correctly demonstrated the v1.89 problem
+# on GNU/Linux but was inert on v1.9 as it did not also shim the
+# replacement code, neither did it verify it had been called.  To
+# save Anika's further tokens I asked Claude Sonnet 5.5 to fix that.
+# In defence: if Anika hadn't agentically picked up that TODO, I
+# might never have done it, or might have used a one-off manual
+# test instead of going as far as writing a shim.  So maybe we
+# still need real intelligence, not just artifical intelligence,
+# but it can nevertheless be a force multiplier.)
 
 POOLER=${1:-./pooler}
 case $POOLER in /*) ;; *) POOLER=$(pwd)/$POOLER ;; esac
@@ -32,33 +41,89 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/pooler-race.XXXXXX") || exit 77
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 case $(uname -s) in
-  Linux)  shim=$tmp/shim.so;   preload=LD_PRELOAD ;;
-  Darwin|*BSD) shim=$tmp/shim.dylib; preload=DYLD_INSERT_LIBRARIES ;;
+  Linux)  shim=$tmp/shim.so; preload=LD_PRELOAD; shared=-shared; ldl=-ldl ;;
+  *BSD)   shim=$tmp/shim.so; preload=LD_PRELOAD; shared=-shared; ldl= ;;
+  Darwin) shim=$tmp/shim.dylib; preload=DYLD_INSERT_LIBRARIES; shared=-dynamiclib; ldl= ;;
   *) echo "skipping: LD_PRELOAD test not supported on $(uname -s)"; exit 77 ;;
 esac
 
-# Widen the check-then-open window: after fopen("overlap-report-*.txt","r")
-# has returned, sleep before handing control back to the caller.
+# The shim widens the race window at both places a name can be claimed:
+#  - old code: after fopen("overlap-report-*","r") has looked, it sleeps
+#    (so both instances look before either creates the file);
+#  - new code: before open("overlap-report-*",O_EXCL), it sleeps
+#    (so both instances arrive at the atomic create together).
+# Every delay is recorded in $SHIM_MARKER, and the test fails if the shim
+# never fired, so a shim that silently intercepts nothing can't pass.
+SHIM_MARKER=$tmp/shim-hits; export SHIM_MARKER
 cat > "$tmp/shim.c" <<'EOF'
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <dlfcn.h>
-static FILE* (*real_fopen)(const char*,const char*);
-FILE* fopen(const char *path,const char *mode) {
-  if(!real_fopen) real_fopen = dlsym(RTLD_NEXT,"fopen");
-  FILE *f = real_fopen(path,mode);
-  if(mode && strchr(mode,'r') && !strchr(mode,'w') && !strchr(mode,'+')
-     && !strncmp(path,"overlap-report-",15)) usleep(500000);
+#define PFX "overlap-report-"
+#define HIT(p) ((p) && !strncmp((p),PFX,sizeof(PFX)-1))
+#ifdef __APPLE__
+/* dyld interposing: calls made from this library itself go to the real ones */
+#define REAL_OPEN open
+#define REAL_FOPEN fopen
+#else
+static int (*real_open_p)(const char*,int,...);
+static FILE* (*real_fopen_p)(const char*,const char*);
+#define REAL_OPEN real_open_p
+#define REAL_FOPEN real_fopen_p
+#endif
+static void init(void) {
+#ifndef __APPLE__
+  if(!real_open_p) real_open_p = (int(*)(const char*,int,...))dlsym(RTLD_NEXT,"open");
+  if(!real_fopen_p) real_fopen_p = (FILE*(*)(const char*,const char*))dlsym(RTLD_NEXT,"fopen");
+#endif
+}
+static void delay(void) {
+  const char *m = getenv("SHIM_MARKER");
+  if(m) { int fd = REAL_OPEN(m,O_WRONLY|O_CREAT|O_APPEND,0666);
+          if(fd >= 0) { if(write(fd,"x",1)) {} close(fd); } }
+  usleep(500000);
+}
+#ifdef __APPLE__
+#define MY(f) my_##f
+#else
+#define MY(f) f
+#endif
+FILE* MY(fopen)(const char *path,const char *mode) {
+  init();
+  FILE *f = REAL_FOPEN(path,mode);
+  if(mode && strchr(mode,'r') && !strchr(mode,'w') && !strchr(mode,'+') && HIT(path)) delay();
   return f;
 }
+int MY(open)(const char *path,int flags,...) {
+  mode_t mode = 0;
+  if(flags & O_CREAT) { va_list ap; va_start(ap,flags); mode = (mode_t)va_arg(ap,int); va_end(ap); }
+  init();
+  if((flags & O_EXCL) && HIT(path)) delay();
+  return REAL_OPEN(path,flags,mode);
+}
+#ifdef __GLIBC__
+int open64(const char *path,int flags,...) {
+  mode_t mode = 0;
+  if(flags & O_CREAT) { va_list ap; va_start(ap,flags); mode = (mode_t)va_arg(ap,int); va_end(ap); }
+  return open(path,flags,mode);
+}
+#endif
+#ifdef __APPLE__
+#define INTERPOSE(n,o) __attribute__((used)) static struct{const void*a;const void*b;} \
+  ip_##o __attribute__((section("__DATA,__interpose"))) = {(const void*)(n),(const void*)(o)};
+INTERPOSE(my_fopen,fopen)
+INTERPOSE(my_open,open)
+#endif
 EOF
 
-if ! $CC -shared -fPIC -o "$shim" "$tmp/shim.c" -ldl 2>/dev/null; then
-  echo "skipping: cannot build the LD_PRELOAD shim with $CC"
-  exit 77
-fi
+$CC $shared -fPIC -o "$shim" "$tmp/shim.c" $ldl 2>/dev/null || \
+  $CC $shared -fPIC -o "$shim" "$tmp/shim.c" 2>/dev/null || {
+  echo "skipping: cannot build the interposer shim with $CC"; exit 77; }
 
 # Genome with none of the primers in it, so a report is always written.
 { echo ">chr1"; awk 'BEGIN{for(i=0;i<500;i++)printf "A"; print ""}'; } > "$tmp/tiny.fa"
@@ -88,6 +153,14 @@ wait $p1; s1=$?
 wait $p2; s2=$?
 [ $s1 -eq 0 ] && [ $s2 -eq 0 ] || { echo "FAIL: pooler exited $s1 and $s2"; exit 1; }
 
+# The shim must actually have fired in both instances, or this test proved nothing.
+hits=$(wc -c < "$SHIM_MARKER" 2>/dev/null || echo 0)
+if [ "${hits:-0}" -lt 2 ]; then
+  echo "FAIL: the interposer shim never fired (${hits:-0} hits), so no race window was widened;"
+  echo "      the shim does not work on this platform/build, which makes this test meaningless."
+  exit 1
+fi
+
 n=$(ls overlap-report-*.txt 2>/dev/null | wc -l)
 if [ "$n" -ne 2 ]; then
   echo "FAIL: expected 2 report files from 2 concurrent instances, found $n"
@@ -101,5 +174,5 @@ for f in overlap-report-*.txt; do
     exit 1
   fi
 done
-echo "PASS: two concurrent instances wrote two separate, complete reports"
+echo "PASS: two concurrent instances wrote two separate, complete reports ($hits shim delays)"
 exit 0
